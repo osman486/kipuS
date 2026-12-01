@@ -1,31 +1,101 @@
 <template>
-  <div class="cart">
-    <h1>🛒 Корзина</h1>
-    <div v-if="loading" class="loading">Загрузка...</div>
-    <div v-else-if="cart.items.length === 0" class="empty-cart">
-      <p>Корзина пуста</p>
-      <router-link to="/" class="continue-btn">Перейти в каталог</router-link>
+  <div class="cart-page">
+    <h1>Корзина</h1>
+
+    <div v-if="!token" class="auth-warning">
+      <p>Чтобы просмотреть корзину, войдите в аккаунт.</p>
+      <router-link to="/login">Войти</router-link>
     </div>
+
+    <div v-else-if="items.length === 0" class="empty">
+      <p>Корзина пуста</p>
+      <router-link to="/">Перейти в каталог</router-link>
+    </div>
+
     <div v-else>
-      <div v-for="item in cart.items" :key="item.product_id" class="cart-item">
-        <img :src="`https://picsum.photos/id/${item.product_id + 10}/80/80`" class="item-image">
-        <div class="item-info">
-          <h3>{{ item.name }}</h3>
-          <p>{{ item.price }} ₽ / шт</p>
-        </div>
-        <div class="item-quantity">
-          <button @click="updateQuantity(item.product_id, item.quantity - 1)" :disabled="item.quantity <= 1">-</button>
-          <span>{{ item.quantity }}</span>
-          <button @click="updateQuantity(item.product_id, item.quantity + 1)">+</button>
-        </div>
-        <div class="item-total">
-          <span>{{ item.total }} ₽</span>
-          <button @click="removeItem(item.product_id)" class="remove-btn">🗑️</button>
-        </div>
-      </div>
-      <div class="cart-summary">
-        <div class="cart-total"><strong>Итого:</strong> <span>{{ cart.total }} ₽</span></div>
-        <button @click="checkout" class="checkout-btn">Оформить заказ</button>
+      <table class="cart-table">
+        <thead>
+          <tr>
+            <th>Фото</th>
+            <th>Название</th>
+            <th>Цена</th>
+            <th>Кол-во</th>
+            <th>Сумма</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in items" :key="item.id">
+            <td>
+              <img
+                v-if="item.image_url"
+                :src="`http://localhost:5000/api/uploads/${item.image_url}`"
+                width="60"
+                height="60"
+                style="object-fit: cover"
+              />
+              <span v-else>—</span>
+            </td>
+            <td>{{ item.name }}</td>
+            <td>{{ item.price }} ₽</td>
+            <td>
+              <input
+                type="number"
+                min="1"
+                v-model.number="item.quantity"
+                @change="updateQuantity(item)"
+                style="width: 60px"
+              />
+            </td>
+            <td>{{ item.total }} ₽</td>
+            <td>
+              <button class="btn-remove" @click="removeItem(item.product_id)">Удалить</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3 class="total">Итого: {{ total }} ₽</h3>
+
+      <div class="order-form">
+        <h3>Оформление заказа</h3>
+
+        <label>
+          ФИО
+          <input v-model="orderForm.full_name" placeholder="Иванов Иван Иванович" />
+        </label>
+
+        <label>
+          Email
+          <input v-model="orderForm.email" type="email" placeholder="you@example.com" />
+        </label>
+
+        <label>
+          Телефон
+          <input v-model="orderForm.phone" placeholder="+7 (999) 123-45-67" />
+        </label>
+
+        <label>
+          Расстояние доставки (км)
+          <input
+            v-model.number="orderForm.distance_km"
+            type="number"
+            min="0"
+            step="0.5"
+            @change="calculateDelivery"
+          />
+        </label>
+
+        <p v-if="deliveryCost !== null">
+          Доставка: {{ deliveryCost }} ₽ ({{ deliveryZone }})
+        </p>
+        <p v-if="deliveryCost !== null" class="grand-total">
+          К оплате: {{ total + deliveryCost }} ₽
+        </p>
+
+        <button class="btn-order" @click="submitOrder" :disabled="submitting">
+          {{ submitting ? 'Оформляем...' : 'Оформить заказ' }}
+        </button>
       </div>
     </div>
   </div>
@@ -33,69 +103,176 @@
 
 <script setup>
 import { ref, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
 import axios from 'axios'
 
-const router = useRouter()
-const cart = ref({ items: [], total: 0 })
-const loading = ref(true)
+const items = ref([])
+const total = ref(0)
+const token = ref(localStorage.getItem('token'))
+const deliveryCost = ref(null)
+const deliveryZone = ref('')
+const submitting = ref(false)
 
-const fetchCart = async () => {
-  const token = localStorage.getItem('token')
-  if (!token) {
-    alert('Сначала войдите в систему')
-    router.push('/login')
-    return
-  }
+const orderForm = ref({
+  full_name: '',
+  email: '',
+  phone: '',
+  distance_km: 0,
+})
+
+function authHeaders() {
+  return { Authorization: `Bearer ${token.value}` }
+}
+
+async function loadCart() {
+  if (!token.value) return
   try {
     const res = await axios.get('http://localhost:5000/api/cart', {
-      headers: { Authorization: `Bearer ${token}` }
+      headers: authHeaders(),
     })
-    cart.value = res.data
-  } catch (error) {
-    console.error(error)
-  } finally {
-    loading.value = false
+    items.value = res.data.items
+    total.value = res.data.total
+  } catch (e) {
+    console.error(e)
   }
 }
 
-const updateQuantity = async (productId, newQuantity) => {
-  if (newQuantity < 1) return
-  const token = localStorage.getItem('token')
-  await axios.put(`http://localhost:5000/api/cart/update/${productId}`, { quantity: newQuantity }, {
-    headers: { Authorization: `Bearer ${token}` }
-  })
-  await fetchCart()
+async function updateQuantity(item) {
+  try {
+    await axios.put(
+      `http://localhost:5000/api/cart/update/${item.product_id}`,
+      { quantity: item.quantity },
+      { headers: authHeaders() },
+    )
+    await loadCart()
+  } catch (e) {
+    console.error(e)
+  }
 }
 
-const removeItem = async (productId) => {
-  if (!confirm('Удалить товар?')) return
-  const token = localStorage.getItem('token')
-  await axios.delete(`http://localhost:5000/api/cart/remove/${productId}`, {
-    headers: { Authorization: `Bearer ${token}` }
-  })
-  await fetchCart()
+async function removeItem(productId) {
+  try {
+    await axios.delete(
+      `http://localhost:5000/api/cart/remove/${productId}`,
+      { headers: authHeaders() },
+    )
+    await loadCart()
+  } catch (e) {
+    console.error(e)
+  }
 }
 
-const checkout = () => alert('Оформление заказа будет позже')
+async function calculateDelivery() {
+  try {
+    const res = await axios.post(
+      'http://localhost:5000/api/delivery/calculate',
+      { distance_km: orderForm.value.distance_km },
+    )
+    deliveryCost.value = res.data.cost
+    deliveryZone.value = res.data.zone
+  } catch (e) {
+    console.error(e)
+  }
+}
 
-onMounted(fetchCart)
+async function submitOrder() {
+  if (submitting.value) return
+
+  if (!orderForm.value.full_name || !orderForm.value.email || !orderForm.value.phone) {
+    alert('Заполните ФИО, email и телефон')
+    return
+  }
+
+  submitting.value = true
+  try {
+    const res = await axios.post(
+      'http://localhost:5000/api/orders',
+      orderForm.value,
+      { headers: authHeaders() },
+    )
+    alert(
+      `Заказ №${res.data.order_id} оформлен!\n` +
+      `Товары: ${res.data.items_total} ₽\n` +
+      `Доставка: ${res.data.delivery_cost} ₽\n` +
+      `Итого: ${res.data.total} ₽`,
+    )
+    deliveryCost.value = null
+    await loadCart()
+  } catch (e) {
+    alert(e.response?.data?.message || 'Ошибка оформления заказа')
+  } finally {
+    submitting.value = false
+  }
+}
+
+onMounted(loadCart)
 </script>
 
 <style scoped>
-.cart * { color: black !important; }
-.cart { max-width: 1000px; margin: 20px auto; padding: 20px; background: white; border-radius: 20px; box-shadow: 0 10px 30px rgba(0,0,0,0.1); }
-.cart-item { display: flex; align-items: center; justify-content: space-between; padding: 15px; border-bottom: 1px solid #eee; flex-wrap: wrap; gap: 15px; }
-.item-image { width: 80px; height: 80px; object-fit: cover; border-radius: 10px; }
-.item-info { flex: 2; min-width: 150px; }
-.item-quantity { display: flex; align-items: center; gap: 10px; }
-.item-quantity button { width: 30px; height: 30px; border: 1px solid #ddd; background: white; cursor: pointer; border-radius: 5px; }
-.item-total { display: flex; align-items: center; gap: 15px; min-width: 120px; justify-content: flex-end; }
-.remove-btn { background: none; border: none; font-size: 20px; cursor: pointer; }
-.cart-summary { margin-top: 20px; padding-top: 20px; border-top: 2px solid #eee; text-align: right; }
-.cart-total { font-size: 20px; margin-bottom: 15px; }
-.checkout-btn { background-color: #4CAF50; color: white !important; border: none; padding: 12px 30px; border-radius: 30px; cursor: pointer; }
-.empty-cart { text-align: center; padding: 50px; }
-.continue-btn { display: inline-block; background-color: #2196F3; color: white; padding: 10px 20px; text-decoration: none; border-radius: 30px; }
-.loading { text-align: center; padding: 50px; }
+.cart-page {
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 24px;
+}
+.cart-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 16px;
+}
+.cart-table th,
+.cart-table td {
+  border: 1px solid #ddd;
+  padding: 8px;
+  text-align: center;
+}
+.total {
+  text-align: right;
+  font-size: 1.2em;
+  margin-bottom: 24px;
+}
+.order-form {
+  border: 1px solid #ddd;
+  padding: 16px;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 500px;
+}
+.order-form label {
+  display: flex;
+  flex-direction: column;
+  font-weight: 600;
+}
+.order-form input {
+  padding: 8px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  font-size: 1em;
+}
+.btn-order {
+  background: #2c7a4b;
+  color: white;
+  padding: 12px;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 1.1em;
+}
+.btn-order:disabled {
+  background: #999;
+  cursor: not-allowed;
+}
+.btn-remove {
+  background: #c0392b;
+  color: white;
+  border: none;
+  padding: 6px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.grand-total {
+  font-size: 1.2em;
+  font-weight: bold;
+  color: #2c7a4b;
+}
 </style>

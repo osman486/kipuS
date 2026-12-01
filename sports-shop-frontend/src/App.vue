@@ -186,7 +186,6 @@ input:focus, select:focus, textarea:focus {
   text-shadow: 0 0 8px var(--cyan);
 }
 
-/* КОНТЕНТНАЯ ПАНЕЛЬ */
 .main-content { 
   flex: 1; 
   padding: 40px; 

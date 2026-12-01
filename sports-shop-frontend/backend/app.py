@@ -29,7 +29,7 @@ def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
-# ================== МОДЕЛИ ==================
+# ==================== МОДЕЛИ ====================
 
 class User(db.Model):
     __tablename__ = 'users'
@@ -92,7 +92,7 @@ class OrderItem(db.Model):
     product = db.relationship('Product')
 
 
-# ================== ДЕКОРАТОРЫ ==================
+# ==================== ДЕКОРАТОР АВТОРИЗАЦИИ ====================
 
 def token_required(f):
     @wraps(f)
@@ -110,7 +110,7 @@ def token_required(f):
     return decorated
 
 
-# ================== ТОВАРЫ ==================
+# ==================== ТОВАРЫ ====================
 
 @app.route('/api/products', methods=['GET'])
 def get_products():
@@ -162,6 +162,23 @@ def get_products():
     return jsonify(result)
 
 
+@app.route('/api/products/<int:product_id>', methods=['GET'])
+def get_product(product_id):
+    """Получить один товар по ID"""
+    product = Product.query.get(product_id)
+    if not product:
+        return jsonify({'message': 'Товар не найден'}), 404
+    return jsonify({
+        'id': product.id,
+        'name': product.name,
+        'price': float(product.price),
+        'description': product.description,
+        'image_url': product.image_url,
+        'category': product.category,
+        'stock': product.stock,
+    })
+
+
 @app.route('/api/categories', methods=['GET'])
 def get_categories():
     rows = db.session.query(Product.category).distinct().all()
@@ -190,7 +207,7 @@ def upload_file(current_user):
     return jsonify({'message': 'Недопустимый тип файла'}), 400
 
 
-# ================== КЛИЕНТЫ ==================
+# ==================== КЛИЕНТЫ ====================
 
 @app.route('/api/clients', methods=['GET'])
 def get_clients():
@@ -275,7 +292,7 @@ def get_client_orders(client_id):
     })
 
 
-# ================== АУТЕНТИФИКАЦИЯ ==================
+# ==================== АУТЕНТИФИКАЦИЯ ====================
 
 @app.route('/api/register', methods=['POST'])
 def register():
@@ -304,13 +321,13 @@ def login():
         token = jwt.encode({
             'user_id': user.id,
             'exp': datetime.datetime.utcnow() + datetime.timedelta(hours=24)
-        }, app.config['SECRET_KEY'])
+        }, app.config['SECRET_KEY'], algorithm='HS256')
         return jsonify({'message': 'Вход выполнен', 'token': token, 'user_id': user.id}), 200
     else:
         return jsonify({'message': 'Неверный пароль'}), 401
 
 
-# ================== КОРЗИНА ==================
+# ==================== КОРЗИНА ====================
 
 @app.route('/api/cart', methods=['GET'])
 @token_required
@@ -377,7 +394,134 @@ def update_cart_quantity(current_user, product_id):
     return jsonify({'message': 'Количество обновлено'}), 200
 
 
-# ================== АДМИН: ТОВАРЫ ==================
+# ==================== ДОСТАВКА ====================
+
+@app.route('/api/delivery/calculate', methods=['POST'])
+def calculate_delivery():
+    """
+    Расчёт стоимости доставки по расстоянию.
+    Тело запроса: { "distance_km": 5.5 }
+    """
+    data = request.json
+    distance = data.get('distance_km', 0)
+
+    if distance <= 0:
+        cost = 0
+        zone = 'Самовывоз'
+    elif distance <= 5:
+        cost = 300
+        zone = 'Ближняя зона (до 5 км)'
+    elif distance <= 15:
+        cost = 500
+        zone = 'Средняя зона (5–15 км)'
+    else:
+        cost = 800
+        zone = 'Дальняя зона (свыше 15 км)'
+
+    return jsonify({
+        'distance_km': distance,
+        'zone': zone,
+        'cost': cost,
+    })
+
+
+# ==================== ЗАКАЗЫ ====================
+
+@app.route('/api/orders', methods=['POST'])
+@token_required
+def create_order(current_user):
+    """
+    Создать заказ из корзины пользователя.
+    Тело: { "full_name": "...", "email": "...", "phone": "...", "distance_km": 5 }
+    """
+    data = request.json
+    full_name = data.get('full_name')
+    email = data.get('email')
+    phone = data.get('phone')
+    distance = data.get('distance_km', 0)
+
+    cart_items = Cart.query.filter_by(user_id=current_user.id).all()
+    if not cart_items:
+        return jsonify({'message': 'Корзина пуста'}), 400
+
+    client = Client.query.filter_by(email=email).first()
+    if not client:
+        client = Client(full_name=full_name, email=email, phone=phone)
+        db.session.add(client)
+        db.session.flush()
+
+    if distance <= 0:
+        delivery_cost = 0
+    elif distance <= 5:
+        delivery_cost = 300
+    elif distance <= 15:
+        delivery_cost = 500
+    else:
+        delivery_cost = 800
+
+    order = Order(client_id=client.id, total=delivery_cost)
+    db.session.add(order)
+    db.session.flush()
+
+    items_total = 0
+    for item in cart_items:
+        product = Product.query.get(item.product_id)
+        if not product:
+            continue
+        if product.stock < item.quantity:
+            return jsonify({'message': f'Недостаточно товара: {product.name}'}), 400
+
+        order_item = OrderItem(
+            order_id=order.id,
+            product_id=product.id,
+            product_name=product.name,
+            price=product.price,
+            quantity=item.quantity,
+        )
+        db.session.add(order_item)
+        items_total += float(product.price) * item.quantity
+        product.stock -= item.quantity
+        db.session.delete(item)
+
+    order.total = items_total + delivery_cost
+    db.session.commit()
+
+    return jsonify({
+        'message': 'Заказ оформлен',
+        'order_id': order.id,
+        'items_total': items_total,
+        'delivery_cost': delivery_cost,
+        'total': float(order.total),
+    }), 201
+
+
+@app.route('/api/my/orders', methods=['GET'])
+@token_required
+def get_my_orders(current_user):
+    """Получить заказы текущего пользователя"""
+    client = Client.query.filter_by(email=current_user.email).first()
+    if not client:
+        return jsonify({'orders': []})
+
+    orders = Order.query.filter_by(client_id=client.id).order_by(Order.created_at.desc()).all()
+    result = []
+    for o in orders:
+        items = [{
+            'product_name': it.product_name,
+            'price': float(it.price),
+            'quantity': it.quantity,
+            'line_total': float(it.price) * it.quantity,
+        } for it in o.items]
+        result.append({
+            'id': o.id,
+            'created_at': o.created_at.isoformat() if o.created_at else None,
+            'total': float(o.total),
+            'items': items,
+        })
+    return jsonify({'orders': result})
+
+
+# ==================== АДМИН: ТОВАРЫ ====================
 
 @app.route('/api/admin/products', methods=['POST'])
 @token_required
@@ -424,5 +568,45 @@ def delete_product(current_user, product_id):
     return jsonify({'message': 'Товар удалён'}), 200
 
 
+# ==================== АДМИН: ЗАКАЗЫ ====================
+
+@app.route('/api/admin/orders', methods=['GET'])
+@token_required
+def get_all_orders(current_user):
+    orders = Order.query.order_by(Order.created_at.desc()).all()
+    result = []
+    for o in orders:
+        items = [{
+            'product_name': it.product_name,
+            'price': float(it.price),
+            'quantity': it.quantity,
+        } for it in o.items]
+        result.append({
+            'id': o.id,
+            'client_id': o.client_id,
+            'client_name': o.client.full_name if o.client else '—',
+            'client_email': o.client.email if o.client else '—',
+            'created_at': o.created_at.isoformat() if o.created_at else None,
+            'total': float(o.total),
+            'items': items,
+        })
+    return jsonify(result)
+
+
+@app.route('/api/admin/orders/<int:order_id>', methods=['DELETE'])
+@token_required
+def delete_order(current_user, order_id):
+    order = Order.query.get(order_id)
+    if not order:
+        return jsonify({'message': 'Заказ не найден'}), 404
+    db.session.delete(order)
+    db.session.commit()
+    return jsonify({'message': 'Заказ удалён'}), 200
+
+
+# ==================== ЗАПУСК ====================
+
 if __name__ == '__main__':
+    with app.app_context():
+        db.create_all()   # создаст таблицы, если их нет
     app.run(debug=True, port=5000)

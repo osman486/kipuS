@@ -1,116 +1,198 @@
 <template>
-  <div class="admin">
-    <h2>Админ-панель</h2>
-    <div class="form-card">
-      <h3>{{ editing ? 'Редактировать товар' : 'Добавить товар' }}</h3>
-      <form @submit.prevent="saveProduct">
-        <input v-model="form.name" placeholder="Название" required />
-        <input v-model="form.price" type="number" step="0.01" placeholder="Цена" required />
-        <input v-model="form.stock" type="number" placeholder="Количество" />
-        <input v-model="form.category" placeholder="Категория" />
-        <textarea v-model="form.description" placeholder="Описание"></textarea>
-        
-        <div class="upload-area">
-          <input type="file" @change="handleFileUpload" accept="image/*" />
-          <button type="button" @click="uploadImage" :disabled="!selectedFile">Загрузить картинку</button>
-          <div v-if="form.image_url" class="preview">
-            <img :src="'http://localhost:5000/api/uploads/' + form.image_url" style="max-width:100px" />
-          </div>
-        </div>
-        
-        <div class="form-buttons">
-          <button type="submit">{{ editing ? 'Сохранить' : 'Добавить' }}</button>
-          <button type="button" @click="cancelEdit" v-if="editing">Отмена</button>
-        </div>
-      </form>
-    </div>
+  <div class="admin-page">
+    <h1>Админ-панель</h1>
 
-    <div class="products-list">
-      <h3>Список товаров</h3>
-      <div v-for="p in products" :key="p.id" class="product-row">
-        <img :src="`https://picsum.photos/id/${p.id + 10}/50/50`" class="product-thumb" />
-        <div class="product-info"><strong>{{ p.name }}</strong> — {{ p.price }} ₽ ({{ p.stock }} шт)</div>
-        <div class="product-actions">
-          <button @click="editProduct(p)" class="edit-btn">✏️</button>
-          <button @click="removeProduct(p.id)" class="delete-btn">🗑️</button>
-        </div>
-      </div>
-    </div>
+    <nav class="tabs">
+      <button :class="{ active: tab === 'products' }" @click="tab = 'products'">
+        Товары
+      </button>
+      <button :class="{ active: tab === 'clients' }" @click="tab = 'clients'">
+        Клиенты
+      </button>
+      <button :class="{ active: tab === 'orders' }" @click="tab = 'orders'">
+        Заказы
+      </button>
+    </nav>
+
+    <!-- ===== ТОВАРЫ ===== -->
+    <section v-if="tab === 'products'">
+      <h2>Товары</h2>
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th>ID</th><th>Название</th><th>Категория</th>
+            <th>Цена</th><th>Остаток</th><th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="p in products" :key="p.id">
+            <td>{{ p.id }}</td>
+            <td>{{ p.name }}</td>
+            <td>{{ p.category }}</td>
+            <td>{{ p.price }} ₽</td>
+            <td>{{ p.stock }}</td>
+            <td>
+              <button class="btn-del" @click="deleteProduct(p.id)">Удалить</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- ===== КЛИЕНТЫ ===== -->
+    <section v-if="tab === 'clients'">
+      <h2>Клиенты</h2>
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th>ID</th><th>ФИО</th><th>Email</th><th>Телефон</th>
+            <th>Заказов</th><th>Сумма</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="c in clients" :key="c.id">
+            <td>{{ c.id }}</td>
+            <td>{{ c.full_name }}</td>
+            <td>{{ c.email }}</td>
+            <td>{{ c.phone }}</td>
+            <td>{{ c.orders_count }}</td>
+            <td>{{ c.total_spent }} ₽</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- ===== ЗАКАЗЫ ===== -->
+    <section v-if="tab === 'orders'">
+      <h2>Заказы</h2>
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th>№</th><th>Клиент</th><th>Email</th>
+            <th>Дата</th><th>Сумма</th><th>Состав</th><th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="o in orders" :key="o.id">
+            <td>{{ o.id }}</td>
+            <td>{{ o.client_name }}</td>
+            <td>{{ o.client_email }}</td>
+            <td>{{ formatDate(o.created_at) }}</td>
+            <td>{{ o.total }} ₽</td>
+            <td>
+              <ul class="items-list">
+                <li v-for="(it, idx) in o.items" :key="idx">
+                  {{ it.product_name }} × {{ it.quantity }}
+                </li>
+              </ul>
+            </td>
+            <td>
+              <button class="btn-del" @click="deleteOrder(o.id)">Удалить</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, watch } from 'vue'
 import axios from 'axios'
 
+const tab = ref('products')
 const products = ref([])
-const form = ref({ name: '', price: 0, stock: 0, category: '', description: '', image_url: '' })
-const editing = ref(false)
-const editingId = ref(null)
-const selectedFile = ref(null)
+const clients = ref([])
+const orders = ref([])
 
-const fetchProducts = async () => {
+const token = localStorage.getItem('token')
+const headers = { Authorization: `Bearer ${token}` }
+
+function formatDate(iso) {
+  if (!iso) return '—'
+  return new Date(iso).toLocaleString('ru-RU')
+}
+
+async function loadProducts() {
   const res = await axios.get('http://localhost:5000/api/products')
   products.value = res.data
 }
 
-const saveProduct = async () => {
-  const token = localStorage.getItem('token')
-  const url = editing.value ? `http://localhost:5000/api/admin/products/${editingId.value}` : 'http://localhost:5000/api/admin/products'
-  const method = editing.value ? 'put' : 'post'
-  await axios[method](url, form.value, { headers: { Authorization: `Bearer ${token}` } })
-  alert(editing.value ? 'Обновлено' : 'Добавлено')
-  fetchProducts()
-  cancelEdit()
+async function loadClients() {
+  const res = await axios.get('http://localhost:5000/api/clients', { headers })
+  clients.value = res.data
 }
 
-const editProduct = (p) => {
-  editing.value = true
-  editingId.value = p.id
-  form.value = { ...p }
-  if (form.value.image_url) form.value.image_url = form.value.image_url.replace('http://localhost:5000/api/uploads/', '')
+async function loadOrders() {
+  const res = await axios.get('http://localhost:5000/api/admin/orders', { headers })
+  orders.value = res.data
 }
 
-const cancelEdit = () => {
-  editing.value = false
-  editingId.value = null
-  form.value = { name: '', price: 0, stock: 0, category: '', description: '', image_url: '' }
-  selectedFile.value = null
+async function deleteProduct(id) {
+  if (!confirm('Удалить товар?')) return
+  await axios.delete(`http://localhost:5000/api/admin/products/${id}`, { headers })
+  await loadProducts()
 }
 
-const removeProduct = async (id) => {
-  if (!confirm('Удалить?')) return
-  const token = localStorage.getItem('token')
-  await axios.delete(`http://localhost:5000/api/admin/products/${id}`, { headers: { Authorization: `Bearer ${token}` } })
-  fetchProducts()
+async function deleteOrder(id) {
+  if (!confirm('Удалить заказ?')) return
+  await axios.delete(`http://localhost:5000/api/admin/orders/${id}`, { headers })
+  await loadOrders()
 }
 
-const handleFileUpload = (e) => { selectedFile.value = e.target.files[0] }
-const uploadImage = async () => {
-  if (!selectedFile.value) return
-  const token = localStorage.getItem('token')
-  const fd = new FormData()
-  fd.append('file', selectedFile.value)
-  const res = await axios.post('http://localhost:5000/api/upload', fd, {
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'multipart/form-data' }
-  })
-  form.value.image_url = res.data.filename
-  alert('Картинка загружена')
-}
+watch(tab, (val) => {
+  if (val === 'products') loadProducts()
+  if (val === 'clients') loadClients()
+  if (val === 'orders') loadOrders()
+})
 
-onMounted(fetchProducts)
+onMounted(loadProducts)
 </script>
 
 <style scoped>
-.admin * { color: black !important; }
-.admin { max-width: 1000px; margin: 20px auto; padding: 20px; background: linear-gradient(135deg, #f5f7fa, #c3cfe2); border-radius: 20px; }
-.form-card, .products-list { background: white; border-radius: 15px; padding: 20px; margin-bottom: 20px; }
-input, textarea { width: 100%; margin: 8px 0; padding: 10px; border: 2px solid #ddd; border-radius: 8px; }
-button { background: linear-gradient(135deg, #4CAF50, #45a049); color: white; border: none; padding: 8px 16px; margin: 5px; border-radius: 8px; cursor: pointer; }
-.product-row { display: flex; align-items: center; justify-content: space-between; padding: 10px; border-bottom: 1px solid #eee; }
-.product-thumb { width: 50px; height: 50px; border-radius: 10px; }
-.product-info { flex: 1; margin-left: 15px; }
-.edit-btn, .delete-btn { padding: 5px 12px; }
-.delete-btn { background: linear-gradient(135deg, #f44336, #d32f2f); }
-.upload-area { margin: 10px 0; padding: 15px; border: 2px dashed #4CAF50; border-radius: 10px; text-align: center; }
+.admin-page {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 24px;
+}
+.tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.tabs button {
+  padding: 8px 16px;
+  border: 1px solid #ccc;
+  background: #f5f5f5;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.tabs button.active {
+  background: #2c7a4b;
+  color: white;
+  border-color: #2c7a4b;
+}
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.admin-table th,
+.admin-table td {
+  border: 1px solid #ddd;
+  padding: 8px;
+  text-align: left;
+}
+.items-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 0.9em;
+}
+.btn-del {
+  background: #c0392b;
+  color: white;
+  border: none;
+  padding: 6px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+}
 </style>
